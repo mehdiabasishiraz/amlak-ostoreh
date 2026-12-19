@@ -1,1 +1,865 @@
+name: Build APK
 
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.0'
+          channel: 'stable'
+
+      - name: Generate Flutter Android base
+        run: |
+          flutter create --platforms=android --org com.amlakostoreh --project-name amlak_ostoreh .
+
+      - name: Write all project files
+        run: |
+          mkdir -p assets lib/models lib/services lib/screens lib/widgets
+
+          cat > pubspec.yaml << 'FILE_EOF'
+          name: amlak_ostoreh
+          description: استخراج آگهی‌های املاک اسطوره از دیوار شیراز
+          publish_to: 'none'
+          version: 1.0.0+1
+
+          environment:
+            sdk: '>=3.3.0 <4.0.0'
+
+          dependencies:
+            flutter:
+              sdk: flutter
+            http: ^1.2.0
+            shared_preferences: ^2.2.2
+            flutter_local_notifications: ^17.2.0
+            flutter_svg: ^2.0.10
+            url_launcher: ^6.2.5
+
+          flutter:
+            uses-material-design: true
+            assets:
+              - assets/logo.svg
+          FILE_EOF
+
+          cat > assets/logo.svg << 'FILE_EOF'
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+            <defs>
+              <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#FBBF24"/>
+                <stop offset="100%" stop-color="#E85D04"/>
+              </linearGradient>
+            </defs>
+            <rect width="200" height="200" rx="44" fill="url(#bg)"/>
+            <path d="M50 122 L100 74 L150 122 L150 162 L50 162 Z" fill="#FFFFFF"/>
+            <rect x="90" y="128" width="20" height="34" fill="#E85D04"/>
+            <rect x="62" y="128" width="18" height="18" fill="#F59E0B"/>
+            <rect x="120" y="128" width="18" height="18" fill="#F59E0B"/>
+            <circle cx="150" cy="60" r="12" fill="#FFFFFF" opacity="0.9"/>
+          </svg>
+          FILE_EOF
+
+          cat > lib/main.dart << 'FILE_EOF'
+          import 'package:flutter/material.dart';
+          import 'screens/home_screen.dart';
+          import 'services/notification_service.dart';
+
+          Future<void> main() async {
+            WidgetsFlutterBinding.ensureInitialized();
+            await NotificationService.init();
+            runApp(const AmlakOstorehApp());
+          }
+
+          class AmlakOstorehApp extends StatelessWidget {
+            const AmlakOstorehApp({super.key});
+
+            @override
+            Widget build(BuildContext context) {
+              return MaterialApp(
+                title: 'املاک اسطوره',
+                debugShowCheckedModeBanner: false,
+                theme: ThemeData(
+                  useMaterial3: true,
+                  colorScheme: ColorScheme.fromSeed(
+                    seedColor: const Color(0xFFE85D04),
+                    brightness: Brightness.light,
+                  ),
+                  scaffoldBackgroundColor: const Color(0xFFFFF8F0),
+                ),
+                home: const HomeScreen(),
+              );
+            }
+          }
+          FILE_EOF
+
+          cat > lib/models/ad.dart << 'FILE_EOF'
+          class Ad {
+            final String token;
+            final String title;
+            final String subtitle;
+            final String description;
+            final String price;
+            final String location;
+            final String timeText;
+            final DateTime? publishedAt;
+            final String category;
+            final String url;
+
+            Ad({
+              required this.token,
+              required this.title,
+              this.subtitle = '',
+              this.description = '',
+              this.price = '',
+              this.location = '',
+              this.timeText = '',
+              this.publishedAt,
+              required this.category,
+              required this.url,
+            });
+          }
+          FILE_EOF
+
+          cat > lib/services/filter_service.dart << 'FILE_EOF'
+          import '../models/ad.dart';
+
+          class FilterService {
+            static const List<String> forbiddenKeywords = [
+              'املاک', 'مشاور', 'واسطه', 'دلال', 'همکار محترم', 'همکاران محترم',
+              'همکار گرامی', 'املاک هستیم', 'بدون واسطه', 'مشاور شما',
+              'موارد مشابه موجود است', 'همکاری با املاک', 'فایل', 'کد ملک',
+              'مشاور املاک', 'مشاورین', 'دفتر املاک', 'بنگاه', 'آژانس',
+              'املاک محترم', 'قیمت کارشناسی', 'مشاوره رایگان', 'کارشناس املاک',
+              'گروه املاک', 'مجموعه املاک', 'تیم املاک', 'شرکت املاک',
+              'بنگاه املاک', 'آژانس املاک', 'مشاور معتمد', 'دفتر مشاوره',
+              'تحویل فوری', 'فایل شماره', 'کد فایل', 'شماره فایل',
+              'رهن و اجاره با هم', 'راهنمای خرید', 'خرید تضمینی',
+            ];
+
+            static const List<String> forbiddenUsageKeywords = [
+              'باغ', 'باغچه', 'مبله', 'اجاره روزانه', 'هتل آپارتمان',
+              'هتل‌آپارتمان', 'مسافرتی', 'کوتاه مدت', 'هفتگی',
+              'روزانه', 'هتل', 'سوییت', 'سوئیت مسافرتی', 'اقامتی',
+            ];
+
+            static const List<String> forbiddenDistricts = [
+              'صدرا', 'دو کوهک', 'گویم', 'شهرک گلستان', 'گلستان',
+              'شریف آباد', 'اتحاد', 'رحمت شرقی', 'سرداران', 'سلطان آباد',
+              'میانرود', 'ترکان', 'شرغال', 'دستخضر', 'تخت جمشید',
+              'کیان آباد', 'جرسقان', 'تند گویان', 'عدالت جنوبی', 'دولت',
+              'بنی هاشمی', 'مسلم', 'زیبا شهر', 'اکبر آباد', 'پردیس',
+              'سعدی', 'نیستان', 'شهرک برق', 'شهرک سامان', 'بلوار پرتو',
+            ];
+
+            static const double minSellPrice = 6000000000;
+
+            static bool passes(Ad ad, {required bool isSell}) {
+              if (ad.publishedAt != null) {
+                final cutoff = DateTime.now().subtract(const Duration(days: 7));
+                if (ad.publishedAt!.isBefore(cutoff)) return false;
+              }
+              final text = '${ad.title} ${ad.subtitle} ${ad.description} ${ad.location}'
+                  .toLowerCase();
+              for (final kw in forbiddenKeywords) {
+                if (text.contains(kw.toLowerCase())) return false;
+              }
+              for (final kw in forbiddenUsageKeywords) {
+                if (text.contains(kw.toLowerCase())) return false;
+              }
+              for (final d in forbiddenDistricts) {
+                if (text.contains(d.toLowerCase())) return false;
+              }
+              if (isSell) {
+                final price = parsePersianPrice(ad.price);
+                if (price != null && price > 0 && price < minSellPrice) return false;
+              }
+              return true;
+            }
+
+            static double? parsePersianPrice(String text) {
+              if (text.isEmpty) return null;
+              final en = _toEnglishDigits(text);
+              double total = 0;
+              final b = RegExp(r'(\d+(?:[.,]\d+)?)\s*میلیارد').firstMatch(en);
+              if (b != null) {
+                total += double.parse(b.group(1)!.replaceAll(',', '.')) * 1e9;
+              }
+              final m = RegExp(r'(\d+(?:[.,]\d+)?)\s*میلیون').firstMatch(en);
+              if (m != null) {
+                total += double.parse(m.group(1)!.replaceAll(',', '.')) * 1e6;
+              }
+              final t = RegExp(r'(\d+(?:[.,]\d+)?)\s*هزار').firstMatch(en);
+              if (t != null) {
+                total += double.parse(t.group(1)!.replaceAll(',', '.')) * 1e3;
+              }
+              return total > 0 ? total : null;
+            }
+
+            static String _toEnglishDigits(String s) {
+              const persian = '۰۱۲۳۴۵۶۷۸۹';
+              const arabic = '٠١٢٣٤٥٦٧٨٩';
+              for (var i = 0; i < 10; i++) {
+                s = s.replaceAll(persian[i], '$i').replaceAll(arabic[i], '$i');
+              }
+              return s;
+            }
+          }
+          FILE_EOF
+
+          cat > lib/services/divar_scraper.dart << 'FILE_EOF'
+          import 'dart:convert';
+          import 'dart:math';
+          import 'package:http/http.dart' as http;
+          import '../models/ad.dart';
+          import 'filter_service.dart';
+
+          class DivarScraper {
+            static const String _base = 'https://api.divar.ir/v8';
+            static const String _shirazCityId = '6';
+            final http.Client _client = http.Client();
+            final _rand = Random();
+
+            final Map<String, String> _headers = {
+              'User-Agent':
+                  'Mozilla/5.0 (Linux; Android 13; SM-G998B) AppleWebKit/537.36 '
+                      '(KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36',
+              'Accept': 'application/json, text/plain, */*',
+              'Accept-Language': 'fa-IR,fa;q=0.9,en;q=0.8',
+              'Content-Type': 'application/json',
+              'Origin': 'https://divar.ir',
+              'Referer': 'https://divar.ir/',
+            };
+
+            Future<List<Ad>> fetchAds({
+              required String category,
+              required String kind,
+            }) async {
+              final body = {
+                'city_ids': [_shirazCityId],
+                'search_data': {
+                  'form_data': {
+                    'data': {
+                      'category': {
+                        'str': {'value': category}
+                      }
+                    }
+                  }
+                }
+              };
+
+              try {
+                final r = await _client
+                    .post(Uri.parse('$_base/postlist/w/search'),
+                        headers: _headers, body: jsonEncode(body))
+                    .timeout(const Duration(seconds: 20));
+                if (r.statusCode != 200) return [];
+
+                final data = jsonDecode(r.body);
+                final widgets = (data['list_widgets'] as List?) ?? [];
+
+                final candidates = <Ad>[];
+                for (final w in widgets) {
+                  if (w['widget_type'] != 'POST_ROW') continue;
+                  final a = _parseRow(w, kind);
+                  if (a != null) candidates.add(a);
+                }
+
+                final filtered = <Ad>[];
+                for (final a in candidates) {
+                  if (FilterService.passes(a, isSell: kind == 'sell')) {
+                    filtered.add(a);
+                  }
+                }
+
+                final detailed = <Ad>[];
+                for (final a in filtered) {
+                  final d = await _fetchDetail(a);
+                  final finalAd = d ?? a;
+                  if (FilterService.passes(finalAd, isSell: kind == 'sell')) {
+                    detailed.add(finalAd);
+                  }
+                  await Future.delayed(Duration(milliseconds: 400 + _rand.nextInt(600)));
+                }
+                return detailed;
+              } catch (_) {
+                return [];
+              }
+            }
+
+            Ad? _parseRow(Map<String, dynamic> w, String kind) {
+              final d = w['data'] as Map<String, dynamic>?;
+              if (d == null) return null;
+              final token = d['action']?['payload']?['token'] ?? d['token'];
+              if (token == null) return null;
+
+              final top = (d['top_description_text'] ?? '').toString();
+              final middle = (d['middle_description_text'] ?? '').toString();
+              final bottom = (d['bottom_description_text'] ?? '').toString();
+              final title = (d['title'] ?? '').toString();
+
+              return Ad(
+                token: token.toString(),
+                title: title,
+                price: middle,
+                subtitle: bottom,
+                location: _extractCity(top),
+                timeText: top,
+                publishedAt: _parseTime(top),
+                category: kind,
+                url: 'https://divar.ir/v/$token',
+              );
+            }
+
+            String _extractCity(String top) {
+              final i = top.indexOf(' در ');
+              return i >= 0 ? top.substring(i + 3).trim() : top;
+            }
+
+            DateTime? _parseTime(String text) {
+              final now = DateTime.now();
+              if (text.contains('لحظه')) return now;
+              if (text.contains('دقیقه')) {
+                return now.subtract(Duration(minutes: _num(text) ?? 1));
+              }
+              if (text.contains('ساعت')) {
+                return now.subtract(Duration(hours: _num(text) ?? 1));
+              }
+              if (text.contains('دیروز')) return now.subtract(const Duration(days: 1));
+              if (text.contains('روز')) {
+                return now.subtract(Duration(days: _num(text) ?? 1));
+              }
+              if (text.contains('هفته')) {
+                return now.subtract(Duration(days: (_num(text) ?? 1) * 7));
+              }
+              if (text.contains('ماه')) {
+                return now.subtract(Duration(days: (_num(text) ?? 1) * 30));
+              }
+              return null;
+            }
+
+            int? _num(String s) {
+              final en = s
+                  .replaceAll('۰', '0')
+                  .replaceAll('۱', '1')
+                  .replaceAll('۲', '2')
+                  .replaceAll('۳', '3')
+                  .replaceAll('۴', '4')
+                  .replaceAll('۵', '5')
+                  .replaceAll('۶', '6')
+                  .replaceAll('۷', '7')
+                  .replaceAll('۸', '8')
+                  .replaceAll('۹', '9');
+              final m = RegExp(r'\d+').firstMatch(en);
+              return m != null ? int.tryParse(m.group(0)!) : null;
+            }
+
+            Future<Ad?> _fetchDetail(Ad ad) async {
+              try {
+                final r = await _client
+                    .get(Uri.parse('$_base/posts-v2/web/${ad.token}'),
+                        headers: _headers)
+                    .timeout(const Duration(seconds: 15));
+                if (r.statusCode != 200) return null;
+
+                final data = jsonDecode(r.body);
+                String desc = '';
+                String price = ad.price;
+                String loc = ad.location;
+
+                void scan(dynamic obj) {
+                  if (obj is Map) {
+                    if (obj['widget_type'] == 'DESCRIPTION_ROW') {
+                      final d = obj['data'];
+                      if (d is Map && d['text'] != null) desc = d['text'].toString();
+                    }
+                    if (obj['widget_type'] == 'UNEXPANDABLE_ROW') {
+                      final d = obj['data'];
+                      if (d is Map) {
+                        final t = (d['title'] ?? '').toString();
+                        final v = (d['value'] ?? '').toString();
+                        if (t.contains('قیمت') && v.isNotEmpty) price = v;
+                        if (t.contains('محل') && v.isNotEmpty) loc = v;
+                      }
+                    }
+                    for (final v in obj.values) scan(v);
+                  } else if (obj is List) {
+                    for (final i in obj) scan(i);
+                  }
+                }
+
+                scan(data);
+                return Ad(
+                  token: ad.token,
+                  title: ad.title,
+                  subtitle: ad.subtitle,
+                  description: desc,
+                  price: price,
+                  location: loc,
+                  timeText: ad.timeText,
+                  publishedAt: ad.publishedAt,
+                  category: ad.category,
+                  url: ad.url,
+                );
+              } catch (_) {
+                return null;
+              }
+            }
+          }
+          FILE_EOF
+
+          cat > lib/services/storage_service.dart << 'FILE_EOF'
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          class StorageService {
+            static const _checkedKey = 'checked_tokens';
+            static const _seenKey = 'seen_tokens';
+
+            static Future<Set<String>> getChecked() async {
+              final p = await SharedPreferences.getInstance();
+              return (p.getStringList(_checkedKey) ?? []).toSet();
+            }
+
+            static Future<void> setChecked(Set<String> t) async {
+              final p = await SharedPreferences.getInstance();
+              await p.setStringList(_checkedKey, t.toList());
+            }
+
+            static Future<Set<String>> getSeen() async {
+              final p = await SharedPreferences.getInstance();
+              return (p.getStringList(_seenKey) ?? []).toSet();
+            }
+
+            static Future<void> setSeen(Set<String> t) async {
+              final p = await SharedPreferences.getInstance();
+              await p.setStringList(_seenKey, t.toList());
+            }
+          }
+          FILE_EOF
+
+          cat > lib/services/notification_service.dart << 'FILE_EOF'
+          import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+
+          class NotificationService {
+            static final _plugin = FlutterLocalNotificationsPlugin();
+
+            static Future<void> init() async {
+              const android = AndroidInitializationSettings('@mipmap/ic_launcher');
+              const settings = InitializationSettings(android: android);
+              await _plugin.initialize(settings);
+
+              final impl = _plugin.resolvePlatformSpecificImplementation<
+                  AndroidFlutterLocalNotificationsPlugin>();
+              await impl?.requestNotificationsPermission();
+              await impl?.createNotificationChannel(const AndroidNotificationChannel(
+                'new_ads',
+                'آگهی‌های جدید',
+                description: 'اعلان آگهی‌های جدید املاک اسطوره',
+                importance: Importance.high,
+              ));
+            }
+
+            static Future<void> notifyNew(int count) async {
+              const details = AndroidNotificationDetails(
+                'new_ads',
+                'آگهی‌های جدید',
+                channelDescription: 'اعلان آگهی‌های جدید املاک اسطوره',
+                importance: Importance.high,
+                priority: Priority.high,
+              );
+              await _plugin.show(
+                DateTime.now().millisecondsSinceEpoch ~/ 1000,
+                'املاک اسطوره',
+                '$count آگهی جدید یافت شد',
+                const NotificationDetails(android: details),
+              );
+            }
+          }
+          FILE_EOF
+
+          cat > lib/widgets/ad_card.dart << 'FILE_EOF'
+          import 'package:flutter/material.dart';
+          import 'package:url_launcher/url_launcher.dart';
+          import '../models/ad.dart';
+
+          class AdCard extends StatelessWidget {
+            final Ad ad;
+            final bool isChecked;
+            final VoidCallback onToggle;
+
+            const AdCard({
+              super.key,
+              required this.ad,
+              required this.isChecked,
+              required this.onToggle,
+            });
+
+            @override
+            Widget build(BuildContext context) {
+              return Card(
+                color: isChecked ? const Color(0xFFFEE2D5) : Colors.white,
+                elevation: 2,
+                margin: const EdgeInsets.symmetric(vertical: 6),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              ad.title,
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15,
+                                color: isChecked
+                                    ? const Color(0xFF7C2D12)
+                                    : const Color(0xFF9A3412),
+                                decoration: isChecked
+                                    ? TextDecoration.lineThrough
+                                    : TextDecoration.none,
+                              ),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          Checkbox(
+                            value: isChecked,
+                            onChanged: (_) => onToggle(),
+                            activeColor: const Color(0xFFE85D04),
+                          ),
+                        ],
+                      ),
+                      if (ad.price.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Text(
+                            ad.price,
+                            style: const TextStyle(
+                              color: Color(0xFFE85D04),
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
+                      if (ad.subtitle.isNotEmpty)
+                        Text(ad.subtitle,
+                            style: const TextStyle(fontSize: 12, color: Colors.black54)),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          if (ad.timeText.isNotEmpty)
+                            Expanded(
+                              child: Text(
+                                ad.timeText,
+                                style: const TextStyle(fontSize: 11, color: Colors.grey),
+                              ),
+                            ),
+                          TextButton(
+                            onPressed: () => launchUrl(Uri.parse(ad.url),
+                                mode: LaunchMode.externalApplication),
+                            child: const Text('مشاهده',
+                                style: TextStyle(color: Color(0xFFE85D04))),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+          }
+          FILE_EOF
+
+          cat > lib/screens/home_screen.dart << 'FILE_EOF'
+          import 'dart:async';
+          import 'package:flutter/material.dart';
+          import 'package:flutter_svg/flutter_svg.dart';
+          import '../models/ad.dart';
+          import '../services/divar_scraper.dart';
+          import '../services/notification_service.dart';
+          import '../services/storage_service.dart';
+          import '../widgets/ad_card.dart';
+
+          class HomeScreen extends StatefulWidget {
+            const HomeScreen({super.key});
+
+            @override
+            State<HomeScreen> createState() => _HomeScreenState();
+          }
+
+          class _HomeScreenState extends State<HomeScreen>
+              with SingleTickerProviderStateMixin {
+            late TabController _tab;
+            final _scraper = DivarScraper();
+
+            List<Ad> _sellAds = [];
+            List<Ad> _rentAds = [];
+            Set<String> _checked = {};
+            Set<String> _seen = {};
+            bool _loading = true;
+            DateTime? _lastRefresh;
+            Timer? _timer;
+
+            @override
+            void initState() {
+              super.initState();
+              _tab = TabController(length: 2, vsync: this);
+              _init();
+            }
+
+            Future<void> _init() async {
+              _checked = await StorageService.getChecked();
+              _seen = await StorageService.getSeen();
+              await _refresh();
+              _timer = Timer.periodic(const Duration(minutes: 10), (_) => _refresh());
+            }
+
+            Future<void> _refresh() async {
+              if (mounted) setState(() => _loading = true);
+
+              final sellFutures = [
+                _scraper.fetchAds(category: 'apartment-sell', kind: 'sell'),
+                _scraper.fetchAds(category: 'house-villa-sell', kind: 'sell'),
+                _scraper.fetchAds(category: 'office-sell', kind: 'sell'),
+                _scraper.fetchAds(category: 'store-sell', kind: 'sell'),
+              ];
+              final rentFutures = [
+                _scraper.fetchAds(category: 'apartment-rent', kind: 'rent'),
+                _scraper.fetchAds(category: 'house-villa-rent', kind: 'rent'),
+                _scraper.fetchAds(category: 'office-rent', kind: 'rent'),
+                _scraper.fetchAds(category: 'store-rent', kind: 'rent'),
+              ];
+
+              final sellRes = await Future.wait(sellFutures);
+              final rentRes = await Future.wait(rentFutures);
+
+              final sell = sellRes.expand((e) => e).toList();
+              final rent = rentRes.expand((e) => e).toList();
+
+              final currentTokens = {
+                ...sell.map((e) => e.token),
+                ...rent.map((e) => e.token)
+              };
+              final newTokens = currentTokens.difference(_seen);
+
+              if (newTokens.isNotEmpty && _seen.isNotEmpty) {
+                await NotificationService.notifyNew(newTokens.length);
+              }
+              _seen = {..._seen, ...currentTokens};
+              await StorageService.setSeen(_seen);
+
+              final uniqueSell = {for (var a in sell) a.token: a};
+              final uniqueRent = {for (var a in rent) a.token: a};
+
+              if (mounted) {
+                setState(() {
+                  _sellAds = uniqueSell.values.toList();
+                  _rentAds = uniqueRent.values.toList();
+                  _loading = false;
+                  _lastRefresh = DateTime.now();
+                });
+              }
+            }
+
+            Future<void> _toggleChecked(String token) async {
+              if (_checked.contains(token)) {
+                _checked.remove(token);
+              } else {
+                _checked.add(token);
+              }
+              await StorageService.setChecked(_checked);
+              if (mounted) setState(() {});
+            }
+
+            List<Ad> _sort(List<Ad> ads) {
+              final un = ads.where((a) => !_checked.contains(a.token)).toList();
+              final ch = ads.where((a) => _checked.contains(a.token)).toList();
+              return [...un, ...ch];
+            }
+
+            @override
+            void dispose() {
+              _timer?.cancel();
+              _tab.dispose();
+              super.dispose();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                appBar: AppBar(
+                  backgroundColor: const Color(0xFFE85D04),
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  toolbarHeight: 80,
+                  title: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      SvgPicture.asset('assets/logo.svg', height: 46),
+                      const SizedBox(width: 12),
+                      const Text(
+                        'املاک اسطوره',
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                  centerTitle: true,
+                  bottom: TabBar(
+                    controller: _tab,
+                    indicatorColor: Colors.white,
+                    labelColor: Colors.white,
+                    unselectedLabelColor: Colors.white70,
+                    labelStyle:
+                        const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                    tabs: const [
+                      Tab(text: 'فروش'),
+                      Tab(text: 'رهن و اجاره'),
+                    ],
+                  ),
+                ),
+                body: TabBarView(
+                  controller: _tab,
+                  children: [
+                    _buildList(_sort(_sellAds)),
+                    _buildList(_sort(_rentAds)),
+                  ],
+                ),
+                bottomNavigationBar: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFFFEDD5),
+                    border: Border(top: BorderSide(color: Color(0xFFFBBF24))),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        _lastRefresh != null
+                            ? 'بروزرسانی: ${_lastRefresh!.hour.toString().padLeft(2, '0')}:${_lastRefresh!.minute.toString().padLeft(2, '0')}'
+                            : 'در حال بارگذاری...',
+                        style:
+                            const TextStyle(color: Color(0xFF7C2D12), fontSize: 12),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.refresh, color: Color(0xFFE85D04)),
+                        onPressed: _refresh,
+                        tooltip: 'بروزرسانی دستی',
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            Widget _buildList(List<Ad> ads) {
+              if (_loading && ads.isEmpty) {
+                return const Center(
+                  child: CircularProgressIndicator(color: Color(0xFFE85D04)),
+                );
+              }
+              if (ads.isEmpty) {
+                return const Center(
+                  child: Text(
+                    'هیچ آگهی جدیدی یافت نشد',
+                    style: TextStyle(color: Color(0xFF7C2D12)),
+                  ),
+                );
+              }
+              return RefreshIndicator(
+                onRefresh: _refresh,
+                color: const Color(0xFFE85D04),
+                child: ListView.builder(
+                  padding: const EdgeInsets.all(8),
+                  itemCount: ads.length,
+                  itemBuilder: (c, i) {
+                    final a = ads[i];
+                    return AdCard(
+                      ad: a,
+                      isChecked: _checked.contains(a.token),
+                      onToggle: () => _toggleChecked(a.token),
+                    );
+                  },
+                ),
+              );
+            }
+          }
+          FILE_EOF
+
+      - name: Patch AndroidManifest
+        run: |
+          M="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$M" ]; then
+            grep -q "android.permission.INTERNET" "$M" || sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <application|' "$M"
+            sed -i 's|android:label="amlak_ostoreh"|android:label="املاک اسطوره"|' "$M" || true
+          fi
+
+      - name: Patch Gradle for notification desugaring
+        run: |
+          if [ -f android/app/build.gradle.kts ]; then
+            F="android/app/build.gradle.kts"
+            sed -i 's|compileOptions {|compileOptions {\n        isCoreLibraryDesugaringEnabled = true|' "$F"
+            echo 'dependencies { add("coreLibraryDesugaring", "com.android.tools:desugar_jdk_libs:2.0.4") }' >> "$F"
+          elif [ -f android/app/build.gradle ]; then
+            F="android/app/build.gradle"
+            sed -i 's|compileOptions {|compileOptions {\n        coreLibraryDesugaringEnabled true|' "$F"
+            echo 'dependencies { coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.0.4" }' >> "$F"
+          else
+            echo "No gradle file found"
+            exit 1
+          fi
+
+      - name: Install librsvg
+        run: sudo apt-get update && sudo apt-get install -y librsvg2-bin
+
+      - name: Generate launcher icons
+        run: |
+          for dir in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            d="${dir%%:*}"; s="${dir##*:}"
+            mkdir -p "android/app/src/main/res/mipmap-$d"
+            rsvg-convert -w $s -h $s assets/logo.svg \
+              -o "android/app/src/main/res/mipmap-$d/ic_launcher.png"
+          done
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Build APK
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: amlak-ostoreh-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: "املاک اسطوره - نسخه 1.0.${{ github.run_number }}"
+          files: |
+            build/app/outputs/flutter-apk/app-release.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
